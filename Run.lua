@@ -18,7 +18,7 @@ function Run.new(terrain, distance)
     self.terrain = terrain
     self.distance_m = distance or -1
     self.wind_speed_mps = 0
-    self.fixed_dt_denominator = 20
+    self.fixed_dt_denominator = 100
     self.is_endless = self.distance_m < 0
 
     return self

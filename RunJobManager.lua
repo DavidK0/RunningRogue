@@ -61,6 +61,8 @@ function RunJobManager:record_sample(run_state)
     table.insert(throttle_results, {
         time = entry.time,
         distance = entry.distance_m,
+        speed = entry.runner.physics.speed_mps,
+        average_speed = entry.distance_m / entry.time,
     })
 end
 

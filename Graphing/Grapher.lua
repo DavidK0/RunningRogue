@@ -4,12 +4,6 @@
 local Grapher = {}
 Grapher.__index = Grapher
 
-local IndexSeries = {}
-IndexSeries.__index = IndexSeries
-
-local XYSeries = {}
-XYSeries.__index = XYSeries
-
 -- Returns true when the value looks like a drawable series.
 local function is_valid_series(series)
     return series
@@ -18,9 +12,20 @@ local function is_valid_series(series)
 end
 
 -- Creates a graph that draws the given series.
-function Grapher.new(series)
+--
+-- opts may include:
+--   show_points: boolean
+--   point_radius: number
+--   point_mode: "fill" or "line"
+function Grapher.new(series, opts)
     local self = setmetatable({}, Grapher)
     self.series = series
+
+    opts = opts or {}
+    self.show_points = opts.show_points or false
+    self.point_radius = opts.point_radius or 2.5
+    self.point_mode = opts.point_mode or "fill"
+
     return self
 end
 
@@ -35,18 +40,51 @@ local function clamp(v, lo, hi)
     return math.max(lo, math.min(hi, v))
 end
 
+function Grapher:setPointRadius(radius)
+    if type(radius) == "number" and radius > 0 then
+        self.point_radius = radius
+    end
+    return self
+end
+
+
+function Grapher:setPointMode(mode)
+    if mode == "fill" or mode == "line" then
+        self.point_mode = mode
+    end
+    return self
+end
+
 -- Draws the current series inside the given rectangle.
 --
 -- pos is {x, y, width, height}.
 -- color is {r, g, b, a}.
 -- ranges optionally provides {min_x, max_x, min_y, max_y}.
-function Grapher:draw(pos, color, ranges)
+-- opts optionally provides per-draw overrides:
+--   show_points: boolean
+--   point_radius: number
+--   point_mode: "fill" or "line"
+function Grapher:draw(pos, color, ranges, opts)
     local x, y, w, h = pos[1], pos[2], pos[3], pos[4]
     local r, g, b, a = color[1], color[2], color[3], color[4]
 
     local min_x, max_x, min_y, max_y
     if ranges ~= nil then
         min_x, max_x, min_y, max_y = ranges[1], ranges[2], ranges[3], ranges[4]
+    end
+
+    opts = opts or {}
+    local show_points = opts.show_points
+    if show_points == nil then show_points = self.show_points end
+
+    local point_radius = opts.point_radius
+    if type(point_radius) ~= "number" or point_radius <= 0 then
+        point_radius = self.point_radius
+    end
+
+    local point_mode = opts.point_mode
+    if point_mode ~= "fill" and point_mode ~= "line" then
+        point_mode = self.point_mode
     end
 
     -- Space for axis labels
@@ -65,7 +103,7 @@ function Grapher:draw(pos, color, ranges)
     love.graphics.setColor(r, g, b, a)
 
     local series = self.series
-    if not is_valid_series(series) or series.size < 2 then
+    if not is_valid_series(series) or series.size < 1 then
         love.graphics.setColor(1, 1, 1, 1)
         return
     end
@@ -107,8 +145,9 @@ function Grapher:draw(pos, color, ranges)
         max_y = mid + 1
     end
 
-    -- Second pass: draw graph line
+    -- Second pass: draw graph line and optional point markers
     local prevx, prevy = nil, nil
+    local has_prev = false
 
     for data_x, data_y in series:iter() do
         if type(data_x) == "number" and type(data_y) == "number" then
@@ -121,11 +160,16 @@ function Grapher:draw(pos, color, ranges)
             local px = gx + tx * gw
             local py = gy + gh - ty * gh
 
-            if prevx ~= nil then
+            if has_prev then
                 love.graphics.line(prevx, prevy, px, py)
             end
 
+            if show_points then
+                love.graphics.circle(point_mode, px, py, point_radius)
+            end
+
             prevx, prevy = px, py
+            has_prev = true
         end
     end
 
@@ -159,47 +203,4 @@ function Grapher:draw(pos, color, ranges)
     love.graphics.print(max_x_text, gx + gw - font:getWidth(max_x_text), gy + gh + 4)
 end
 
--- Creates a series that uses array indices as x values.
-function IndexSeries.new(values)
-    return setmetatable({
-        values = values,
-        size = #values
-    }, IndexSeries)
-end
-
--- Returns an iterator that yields index and value pairs.
-function IndexSeries:iter()
-    local i = 0
-    return function()
-        i = i + 1
-        if i <= self.size then
-            return i, self.values[i]
-        end
-    end
-end
-
--- Creates a series from an array of {x, y} points.
-function XYSeries.new(points)
-    return setmetatable({
-        points = points,
-        size = #points
-    }, XYSeries)
-end
-
--- Returns an iterator that yields x and y pairs from the point list.
-function XYSeries:iter()
-    local i = 0
-    return function()
-        i = i + 1
-        local p = self.points[i]
-        if p then
-            return p[1], p[2]
-        end
-    end
-end
-
-return {
-    Grapher = Grapher,
-    IndexSeries = IndexSeries,
-    XYSeries = XYSeries,
-}
+return Grapher

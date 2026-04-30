@@ -1,16 +1,17 @@
 -- This class represents one runner.
 
-local RunnerFatigue = require("Runner/RunnerFatigue")
-local RunnerPhysics = require("Runner/RunnerPhysics")
-local RunnerMetabolism = require("Runner/RunnerMetabolism")
-local RunnerPulmonary = require("Runner/RunnerPulmonary")
-local NameMaker = require("Runner/NameMaker")
-local HistoryBuffer = require("HistoryBuffer")
+local RunnerFatigue = require("runner/RunnerFatigue")
+local RunnerPhysics = require("runner/RunnerPhysics")
+local RunnerMetabolism = require("runner/RunnerMetabolism")
+local RunnerPulmonary = require("runner/RunnerPulmonary")
+local NameMaker = require("runner/NameMaker")
+local HistoryBuffer = require("utils/HistoryBuffer")
+local RunnerBrain = require("runner/RunnerBrain")
 
 local Runner = {}
 Runner.__index = Runner
 
-Runner.alpha = 1 -- define the curve of how intensely freshness affects power, where 0=no effect and 1=linear effect
+Runner.bonking_sharpness = 0.5 -- define the curve of how intensely power falls off with fatigue, where 0==linear effect and closer to 1 is more severe
 
 
 -- Creates and initializes a runner entity with physiological, performance,
@@ -66,7 +67,6 @@ function Runner.new(params)
     }
     
     self.play_sounds = false
-    self.throttle = 0.0
     
     self:reset()
     
@@ -76,14 +76,12 @@ end
 -- Restores the runner to its initial simulation state and reinitializes
 --   all physiological and physics sub-models.
 function Runner:reset()
-
-    self.throttle = 0.0
-    
     -- Sub models
     self.physics = RunnerPhysics.new(self.config) -- Controls speed and force based on power input
     self.fatigue = RunnerFatigue.new(self.config) -- A simplified 'fatigue and lactate' model
     self.metabolism = RunnerMetabolism.new(self.config) -- A simplified metabolic model
     self.pulmonary = RunnerPulmonary.new(self.config) -- A simplified pulmonary model
+    self.brain = RunnerBrain.new({top_speed_mps = self.physics:get_top_speed_mps()}) -- A simplified decision-making model
     
     self.history = {
         hr = HistoryBuffer.new(),
@@ -167,14 +165,20 @@ end
 --   Power output (W) is limited by the fatigue model, which determines
 --   the runner’s current critical power and freshness-adjusted maximum.
 function Runner:update(dt, grade, wind_mps)
-    self.throttle =  math.max(-1, math.min(1, self.throttle))
+    local sensors = {
+        speed_mps = self.physics.speed_mps,
+        heart_rate_bpm = self.pulmonary.hr_bpm,
+        grade = grade,
+        wind_mps = wind_mps,
+    }
+    local throttle = self.brain:update(dt, sensors)
 
     -- Use the fatigue model to determine available power
     local cp_w = self.fatigue.critical_power_w
-    local modified_freshness = self.fatigue:get_freshness() ^ Runner.alpha
+    local modified_freshness = self.fatigue:get_freshness() ^ (1 - Runner.bonking_sharpness)
 
     -- Update the sub-models
-    self.physics:update(dt, self.throttle, self.config.pmax_w_fresh, self.config.critical_power_w, modified_freshness, grade, wind_mps)
+    self.physics:update(dt, throttle, self.config.pmax_w_fresh, self.config.critical_power_w, modified_freshness, grade, wind_mps)
     self.fatigue:update(dt, self.physics.power_w)
     self.metabolism:update(dt, self.physics.speed_mps)
     self.pulmonary:update(dt, self.physics.speed_mps)
@@ -185,7 +189,7 @@ function Runner:update(dt, grade, wind_mps)
     self.history.power:add(self.physics.power_w)
     self.history.vo2:add(self.pulmonary.vo2_mlkgmin)
     self.history.w_prime:add(self.fatigue.W_prime_balance)
-    self.history.throttle:add(self.throttle)
+    self.history.throttle:add(throttle)
     
     if self.play_sounds then
         self.pulmonary:playHeartbeat(dt)
@@ -209,7 +213,7 @@ function Runner:draw_debug(x, y)
     local info = {
         string.format("Name: %s", self.config.name),
         string.format("Speed: %.2f m/s", self.physics.speed_mps),
-        string.format("Throttle: %.2f%%", self.throttle * 100),
+        string.format("Throttle: %.2f%%", self.brain.throttle * 100),
         string.format("Power: %.1f W (%.1f%%)", self.physics.power_w, power_percent),
         string.format("Critical Power: %.1f W", self.fatigue.critical_power_w),
         string.format("W' Balance: %.1f J (%.1f%%)", self.fatigue.W_prime_balance, self.fatigue:get_freshness() * 100),

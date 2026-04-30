@@ -58,7 +58,6 @@ function RunnerPhysics:update(dt, throttle, pmax_w, critical_power_w, freshness,
     end
 
     -- actual propulsive force
-    --print(desired_force, force_cap_power_n)
     local force_cap_n = math.min(force_cap_force_n, force_cap_power_n)
     local propulsive_force_n = throttle * force_cap_n
 
@@ -72,6 +71,60 @@ function RunnerPhysics:update(dt, throttle, pmax_w, critical_power_w, freshness,
     self.accel_mps2 = net_force_n / self.mass_kg
     self.speed_mps = math.max(0, self.speed_mps + self.accel_mps2 * dt)
     self.power_w = propulsive_force_n * self.speed_mps
+end
+
+-- Returns the estimated steady-state speed as a fraction of top speed
+-- for a given throttle input in [0, 1].
+--
+-- The mapping is nonlinear because baseline loss consumes part of the
+-- available propulsive force before the remainder can balance drag.
+function RunnerPhysics:get_speed_fraction_for_throttle(throttle)
+    throttle = math.max(0, math.min(throttle or 0, 1))
+
+    local a = self.baseline_loss_n_per_kg * self.mass_kg
+    local b = self.max_propulsive_force_n
+
+    if b <= a or throttle * b <= a then
+        return 0
+    end
+
+    local speed_fraction = math.sqrt((throttle * b - a) / (b - a))
+    return speed_fraction
+end
+
+-- Estimates the top speed for a given power limit,
+-- ignoring transient effects, flat ground, no wind.
+function RunnerPhysics:get_top_speed_mps(pmax_w)
+    pmax_w = math.max(0, pmax_w or 0)
+
+    local a = self.baseline_loss_n_per_kg * self.mass_kg
+    local b = self.max_propulsive_force_n
+    local k = 0.5 * air_density * self.cda
+
+    if b <= a then
+        return 0
+    end
+
+    -- Solve k*v^3 + (a - b)*v - pmax_w = 0 by binary search
+    local function f(v)
+        return k * v^3 + (a - b) * v - pmax_w
+    end
+
+    local lo, hi = 0, 1
+    while f(hi) < 0 and hi < 100 do
+        hi = hi * 2
+    end
+
+    for _ = 1, 50 do
+        local mid = 0.5 * (lo + hi)
+        if f(mid) < 0 then
+            lo = mid
+        else
+            hi = mid
+        end
+    end
+
+    return 0.5 * (lo + hi)
 end
 
 return RunnerPhysics
