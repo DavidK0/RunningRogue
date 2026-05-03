@@ -18,6 +18,7 @@ function SkibaWPrime.new(config)
     -- Stores above-critical_power_w expenditure events:
     -- { t = event_time_seconds, w = joules_expended }
     self.expenditures = {}
+    self.unrecovered_debt = 0.0
 
     return self
 end
@@ -36,47 +37,28 @@ function SkibaWPrime:update(dt_s, power_w)
 
     self.time_s = self.time_s + dt_s
 
-    -- Record new W' expenditure for this timestep if power_w is above critical_power_w
-    -- The expenditure calculation diverges from the forumula introduced by Skiba et al. 2012
+    local tau = recovery_tau(self.critical_power_w, power_w)
+    local decay = math.exp(-dt_s / tau)
+
+    -- First recover the existing unrecovered W′ debt
+    self.unrecovered_debt = self.unrecovered_debt * decay
+
+    -- Then add new expenditure if power is above CP
     if power_w > self.critical_power_w then
         local ratio = power_w / self.critical_power_w
         local depletion_rate_w = (self.critical_power_w / self.alpha) * (ratio^self.alpha - 1.0)
         local wexp_j = depletion_rate_w * dt_s
-        table.insert(self.expenditures, {
-            t_s = self.time_s,
-            w = wexp_j
-        })
+        self.unrecovered_debt = self.unrecovered_debt + wexp_j
     end
 
-    local sum_unrecovered = 0.0
-    local kept = {}
-
-    -- Current recovery intensity defines tau for the present balance estimate
-    local tau = recovery_tau(self.critical_power_w, power_w)
-
-    for i = 1, #self.expenditures do
-        local e = self.expenditures[i]
-        local age = self.time_s - e.t_s
-        local unrecovered = e.w * math.exp(-age / tau)
-
-        sum_unrecovered = sum_unrecovered + unrecovered
-
-        -- Drop tiny contributions to stop memory growth
-        if unrecovered > 1e-6 then
-            table.insert(kept, e)
-        end
+    -- Clamp
+    if self.unrecovered_debt < 0 then
+        self.unrecovered_debt = 0
+    elseif self.unrecovered_debt > self.W_prime_total then
+        self.unrecovered_debt = self.W_prime_total
     end
 
-    self.expenditures = kept
-
-    self.W_prime_balance = self.W_prime_total - sum_unrecovered
-
-    if self.W_prime_balance < 0 then
-        self.W_prime_balance = 0
-    elseif self.W_prime_balance > self.W_prime_total then
-        self.W_prime_balance = self.W_prime_total
-    end
-
+    self.W_prime_balance = self.W_prime_total - self.unrecovered_debt
     self.exhausted = (self.W_prime_balance <= 0)
 end
 
@@ -95,6 +77,7 @@ function SkibaWPrime:reset()
     self.exhausted = false
     self.time_s = 0.0
     self.expenditures = {}
+    self.unrecovered_debt = 0.0
 end
 
 return SkibaWPrime

@@ -18,6 +18,8 @@ local sliders
 local run_job_manager
 local run_datasets
 
+local start_time
+
 local throttles = {}
 for t = 0.5, 1.0, 0.03 do
     table.insert(throttles, t)
@@ -129,6 +131,8 @@ function love.load()
             return fresh_runner.physics:get_speed_fraction_for_throttle(throttle)
         end,
     })
+    
+    start_time = love.timer.getTime()
 end
 
 
@@ -180,41 +184,45 @@ function love.draw()
     draw_sliders()
 
     local datasets = run_datasets:build_from_live_results()
-    local speed_envelope_dataset = run_datasets:build_speed_envelope_dataset(2.0, datasets)
-    local record_dataset = run_datasets:build_from_records()
+    --local speed_envelope_dataset = run_datasets:build_speed_envelope_dataset(2.0, datasets)
+    --local record_dataset = run_datasets:build_from_records()
 
     local ranges = run_datasets:get_axis_ranges(
         datasets,
         "distance",
-        "normalized_average_speed"
+        "average_speed"
     )
 
-    ranges[3] = 0.0
-    ranges[4] = 1.0
+    --ranges[3] = 0.0
+    --ranges[4] = 1.0
 
     run_datasets:draw_graph(
         datasets,
         "distance",
-        "normalized_average_speed",
+        "average_speed",
         GRAPH_LAYOUT.average_speed,
-        ranges
+        ranges,
+        {
+            max_points = 5,
+            sort_by_x = false
+        }
     )
-
-    run_datasets:draw_graph(
-        { speed_envelope_dataset },
-        "distance",
-        "normalized_average_speed",
-        GRAPH_LAYOUT.best_throttle,
-        ranges
-    )
-
-    run_datasets:draw_graph(
-        { record_dataset },
-        "distance",
-        "normalized_average_speed",
-        GRAPH_LAYOUT.best_throttle,
-        ranges
-    )
+--
+    --run_datasets:draw_graph(
+    --    { speed_envelope_dataset },
+    --    "distance",
+    --    "normalized_average_speed",
+    --    GRAPH_LAYOUT.best_throttle,
+    --    ranges
+    --)
+--
+    --run_datasets:draw_graph(
+    --    { record_dataset },
+    --    "distance",
+    --    "normalized_average_speed",
+    --    GRAPH_LAYOUT.best_throttle,
+    --    ranges
+    --)
 
     -- local best_throttle_dataset = run_datasets:build_fastest_throttle_dataset(2.0, datasets)
     -- run_datasets:draw_graph(
@@ -229,4 +237,8 @@ function love.draw()
     love.graphics.setColor(1, 1, 1, 1)
     local fr = love.timer.getFPS()
     love.graphics.print(string.format("FPS: %d", fr), 10, 10)
+    
+    -- Draw the elapsed time
+    local elapsed_time = love.timer.getTime() - start_time
+    love.graphics.print(string.format("Elapsed Time: %.1f s", elapsed_time), 10, 30)
 end

@@ -12,9 +12,7 @@
 --             distance = ...,
 --             time = ...,
 --             speed = ...,
---             normalized_speed = ...,
 --             average_speed = ...,
---             normalized_average_speed = ...,
 --         }
 --     }
 -- }
@@ -40,7 +38,13 @@ function RunDatasets.new(config)
 
     self.default_step_distance = config.default_step_distance or 2.0
 
+    self.max_average_speed = 0
+    self.result_read_counts_by_throttle = {}
+
     self.live_datasets = {}
+    self.live_samples_by_throttle = {}
+    self.live_result_read_counts_by_throttle = {}
+
     self.speed_envelope_dataset = nil
     self.fastest_throttle_dataset = nil
     self.record_dataset = nil
@@ -50,88 +54,126 @@ end
 
 function RunDatasets:set_run_job_manager(run_job_manager)
     self.run_job_manager = run_job_manager
+    self:reset_live_result_cache()
 end
 
 function RunDatasets:set_throttles(throttles)
     self.throttles = throttles or {}
+    self:reset_live_result_cache()
 end
 
 function RunDatasets:set_records(records)
     self.records = records or {}
 end
 
-function RunDatasets:get_average_max_speed_from_results()
-    local max_speed = 0
+function RunDatasets:reset_live_result_cache()
+    self.max_average_speed = 0
+    self.result_read_counts_by_throttle = {}
 
+    self.live_datasets = {}
+    self.live_samples_by_throttle = {}
+    self.live_result_read_counts_by_throttle = {}
+end
+
+function RunDatasets:update_max_average_speed_from_new_results()
     if not self.run_job_manager then
-        return max_speed
+        return self.max_average_speed or 0
+    end
+
+    self.max_average_speed = self.max_average_speed or 0
+    self.result_read_counts_by_throttle = self.result_read_counts_by_throttle or {}
+
+    local needs_full_rescan = false
+
+    for _, throttle in ipairs(self.throttles) do
+        local results = self.run_job_manager:get_results_for_throttle(throttle) or {}
+        local previous_count = self.result_read_counts_by_throttle[throttle] or 0
+
+        if #results < previous_count then
+            needs_full_rescan = true
+            break
+        end
+    end
+
+    if needs_full_rescan then
+        self.max_average_speed = 0
+        self.result_read_counts_by_throttle = {}
     end
 
     for _, throttle in ipairs(self.throttles) do
         local results = self.run_job_manager:get_results_for_throttle(throttle) or {}
 
-        for _, result in ipairs(results) do
+        local previous_count = self.result_read_counts_by_throttle[throttle] or 0
+        local current_count = #results
+
+        for i = previous_count + 1, current_count do
+            local result = results[i]
             local average_speed = result.average_speed
 
             if average_speed == nil and result.distance ~= nil and result.time ~= nil and result.time > 0 then
                 average_speed = result.distance / result.time
             end
 
-            if average_speed ~= nil and average_speed > max_speed then
-                max_speed = average_speed
+            if average_speed ~= nil and average_speed > self.max_average_speed then
+                self.max_average_speed = average_speed
             end
         end
+
+        self.result_read_counts_by_throttle[throttle] = current_count
     end
 
-    return max_speed
+    return self.max_average_speed
 end
 
 function RunDatasets:build_from_live_results()
-    local datasets = {}
-
     if not self.run_job_manager then
-        self.live_datasets = datasets
-        return datasets
+        self.live_datasets = {}
+        return self.live_datasets
     end
 
-    local average_max_speed = self:get_average_max_speed_from_results()
+    self:update_max_average_speed_from_new_results()
+    
+    self.live_samples_by_throttle = self.live_samples_by_throttle or {}
+    self.live_result_read_counts_by_throttle = self.live_result_read_counts_by_throttle or {}
 
-    -- Avoid divide-by-zero while jobs are still empty.
-    if average_max_speed <= 0 then
-        self.live_datasets = datasets
-        return datasets
-    end
+    local datasets = {}
 
     for i, throttle in ipairs(self.throttles) do
         local results = self.run_job_manager:get_results_for_throttle(throttle) or {}
-        local samples = {}
 
-        for _, result in ipairs(results) do
+        local samples = self.live_samples_by_throttle[throttle]
+        if samples == nil then
+            samples = {}
+            self.live_samples_by_throttle[throttle] = samples
+        end
+
+        local previous_count = self.live_result_read_counts_by_throttle[throttle] or 0
+        local current_count = #results
+
+        -- If the result list was reset or replaced with a shorter list,
+        -- rebuild this throttle's samples from scratch.
+        if current_count < previous_count then
+            previous_count = 0
+            samples = {}
+            self.live_samples_by_throttle[throttle] = samples
+        end
+
+        for result_index = previous_count + 1, current_count do
+            local result = results[result_index]
+
             if result.distance ~= nil and result.time ~= nil and result.time > 0 then
                 local average_speed = result.distance / result.time
-                local normalized_average_speed = average_speed / average_max_speed
-
-                local normalized_speed = nil
-                if result.speed ~= nil then
-                    normalized_speed = result.speed / average_max_speed
-                end
 
                 samples[#samples + 1] = {
                     distance = result.distance,
                     time = result.time,
                     speed = result.speed,
-                    normalized_speed = normalized_speed,
                     average_speed = average_speed,
-                    normalized_average_speed = normalized_average_speed,
                 }
             end
         end
 
-        table.sort(samples, function(a, b)
-            local ad = a.distance or math.huge
-            local bd = b.distance or math.huge
-            return ad < bd
-        end)
+        self.live_result_read_counts_by_throttle[throttle] = current_count
 
         local hue = (#self.throttles > 1) and ((i - 1) / (#self.throttles - 1)) or 0
         local r, g, b = HSV(hue, 0.8, 1.0)
@@ -202,7 +244,7 @@ function RunDatasets:build_speed_envelope_dataset(step_distance, source_datasets
             local speed = RunDatasets.interpolate_metric_at_distance(
                 dataset.samples,
                 distance,
-                "normalized_average_speed"
+                "average_speed"
             )
 
             if speed ~= nil and (best_speed == nil or speed > best_speed) then
@@ -213,7 +255,7 @@ function RunDatasets:build_speed_envelope_dataset(step_distance, source_datasets
         if best_speed ~= nil then
             samples[#samples + 1] = {
                 distance = distance,
-                normalized_average_speed = best_speed,
+                average_speed = best_speed,
             }
         end
     end
@@ -343,13 +385,11 @@ function RunDatasets:build_from_records()
 
         if distance ~= nil and time ~= nil and time > 0 then
             local average_speed = distance / time
-            local normalized_average_speed = average_speed / max_speed
 
             samples[#samples + 1] = {
                 distance = distance,
                 time = time,
                 average_speed = average_speed,
-                normalized_average_speed = normalized_average_speed,
             }
         end
     end
